@@ -1,4 +1,3 @@
-import re
 import uuid
 from datetime import datetime
 
@@ -328,6 +327,10 @@ def make_download(plan: dict[str, str]) -> str:
 
 {plan["hotels"] or "No hotel research was returned."}
 
+## Weather
+
+{plan["weather"] or "No weather information was returned."}
+
 ## Draft itinerary
 
 {plan["itinerary"] or "No separate itinerary was returned."}
@@ -345,10 +348,12 @@ with hero_copy:
             <span class="eyebrow">WAYPOINT · YOUR PERSONAL TRIP STUDIO</span>
             <h1>Plan a trip<br>to remember.</h1>
             <p>Tell your travel agents what you have in mind. They will research
-            options and shape your ideas into a day-by-day trip.</p>
+            flights, stays, and local weather before shaping your ideas into a
+            day-by-day trip.</p>
             <div>
                 <span class="feature-pill">Flight research</span>
                 <span class="feature-pill">Stay recommendations</span>
+                <span class="feature-pill">Weather insights</span>
                 <span class="feature-pill">Downloadable plan</span>
             </div>
         </div>
@@ -481,6 +486,7 @@ if submitted:
             "user_query": request,
             "flight_results": "",
             "hotel_results": "",
+            "weather_results": "",
             "itinerary": "",
             "llm_calls": 0,
         }
@@ -488,8 +494,8 @@ if submitted:
         stage_names = {
             "flight_agent": "Researching flight options",
             "hotel_agent": "Finding stays and sights",
+            "weather_agent": "Checking local weather and forecast",
             "itinerary_agent": "Building your day-by-day itinerary",
-            "final_agent": "Polishing your complete plan",
         }
         latest_state: dict[str, object] = {}
         current_stage = "Starting the travel agents"
@@ -528,6 +534,7 @@ if submitted:
                 "final_response": final_response,
                 "flights": str(latest_state.get("flight_results", "")),
                 "hotels": str(latest_state.get("hotel_results", "")),
+                "weather": str(latest_state.get("weather_results", "")),
                 "itinerary": str(latest_state.get("itinerary", "")),
                 "created_at": datetime.now().astimezone().strftime(
                     "%B %d, %Y at %I:%M %p %Z"
@@ -558,7 +565,7 @@ if plan:
         unsafe_allow_html=True,
     )
     metric_columns = st.columns(3)
-    metric_columns[0].metric("Research areas", "Flights · stays · itinerary")
+    metric_columns[0].metric("Research areas", "Flights · stays · weather")
     metric_columns[1].metric("Agent steps", "4")
     metric_columns[2].metric(
         "Created", plan["created_at"].split(" at ", 1)[0]
@@ -574,15 +581,15 @@ if plan:
         use_container_width=True,
     )
 
-    overview_tab, flights_tab, stays_tab, itinerary_tab = st.tabs(
-        ["Complete plan", "Flights", "Hotels & sights", "Day-by-day"]
+    overview_tab, flights_tab, stays_tab, weather_tab, itinerary_tab = st.tabs(
+        ["Complete plan", "Flights", "Hotels & sights", "Weather", "Day-by-day"]
     )
     with overview_tab:
         st.markdown(plan["final_response"])
     with flights_tab:
         st.info(
-            "Flight listings depend on the connected provider. Verify the route, "
-            "dates, fares, and availability directly before booking."
+            "Flight guidance is based on airport and airline reference data; it "
+            "does not confirm live routes, fares, or availability."
         )
         if plan["flights"]:
             st.markdown(plan["flights"])
@@ -593,6 +600,12 @@ if plan:
             st.markdown(plan["hotels"])
         else:
             st.warning("The hotel research agent returned no recommendations.")
+    with weather_tab:
+        st.caption("Weather data is provided by OpenWeather and may change.")
+        if plan["weather"]:
+            st.text(plan["weather"])
+        else:
+            st.warning("The weather research agent returned no information.")
     with itinerary_tab:
         if plan["itinerary"]:
             st.markdown(plan["itinerary"])

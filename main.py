@@ -5,6 +5,8 @@ import operator
 import psycopg
 from langgraph.graph import StateGraph, START, END 
 from langgraph.checkpoint.postgres import PostgresSaver
+
+
 from langchain_core.messages import (
     AnyMessage,    #can represent any message type
     HumanMessage,  #represents the message sent by the user 
@@ -14,8 +16,18 @@ from langchain_core.messages import (
 
 from langchain_groq import ChatGroq
 
-from tools.tavily_tool import tavily_search
-from tools.flight_tool import search_flights
+# from tools.tavily_tool import tavily_search  #commented the api import beacuse we created the mcp next 2 lines contains the mcp imports
+# from tools.flight_tool import search_flights #
+
+import asyncio
+
+from mcp_client import(
+    tavily_mcp_search,
+    aviation_mcp_call,
+    weather_mcp_search,
+    forecast_mcp_search,
+    extract_destination
+)
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -39,21 +51,68 @@ class TravelState(TypedDict):
     hotel_results : str
     itinerary : str
     llm_calls : int
+    weather_results : str
 
+FLIGHT_AGENT_PROMPT = """
+You are a travel flight expert.
+
+User Query:
+{query}
+
+Airport Information:
+{airport_data}
+
+Airline Information:
+{airline_data}
+
+Generate:
+
+1.Likely departure airport
+2.Likely arrival airport
+3.Airlines serving this route
+4.Typical flight duration
+5.Estimated airfare range
+6.Peak season pricing warnings
+7.Booking advice and tips
+
+Return concise travel guidence.
+"""
+
+
+#Flight agent
 def flight_agent(state: TravelState):
+    print("\n INSIDE FLIGHT AGENT \n")
     query = state["user_query"]
-    flight_data = search_flights(query)
+    airports = asyncio.run(aviation_mcp_call("list_airports"))
+    airlines = asyncio.run(aviation_mcp_call("list_airlines"))
+
+    prompt = FLIGHT_AGENT_PROMPT.format(
+        query=query,
+        airport_data=str(airports)[:3000],
+        airline_data=str(airlines)[:3000],
+    )
+    response = llm.invoke([
+        SystemMessage(content="You are an expert travel flight planner."),
+        HumanMessage(content=prompt),
+    ])
+
     return {
-        "flight_results":flight_data,
+        "flight_results": response.content,
         "messages":[
-            AIMessage(content=f"Flight results fetched")
-        ]
-        # "llm_calls": state.get("llm_calls", 0) + 1
+            AIMessage(content="Flight Recommendations generated")
+        ],
+        "llm_calls": state.get("llm_calls", 0) + 1
     }
 
+
+
+# Hotel agent
 def hotel_agent(state: TravelState):
     query = f"Best hotels for {state['user_query']}"
-    hotel_results = tavily_search(query)
+    # hotel_results = tavily_search(query)
+    hotel_results = asyncio.run(
+        tavily_mcp_search(query)
+        )
     return {
         "hotel_results":hotel_results,
         "messages":[
@@ -62,6 +121,31 @@ def hotel_agent(state: TravelState):
         # "llm_calls": state.get("llm_calls", 0) + 1
     }
 
+# weather agent
+def weather_agent(state: TravelState):
+    city = extract_destination(state["user_query"])
+
+    weather_data = asyncio.run(
+        weather_mcp_search(city)
+    )
+
+    forecast_data = asyncio.run(
+        forecast_mcp_search(city)
+    )
+
+    return {
+        "weather_results": f"""
+         Current Weather : {weather_data}
+         Forecast : {forecast_data}
+         """,
+         "messages":[
+            AIMessage(content=f"Weather Information fetched")
+         ]
+    }
+
+
+
+# iterary agent
 def itinerary_agent(state: TravelState):
     prompt = f"""
     You are a travel assistant. Based on the following flight and hotel information, create a detailed travel itinerary.
@@ -70,6 +154,8 @@ def itinerary_agent(state: TravelState):
     Flight Results: {state['flight_results']}
 
     Hotel Results: {state['hotel_results']}
+
+    Weather Information: {state['weather_results']}
     """
 
     response = llm.invoke([
@@ -83,40 +169,41 @@ def itinerary_agent(state: TravelState):
         "llm_calls": state.get("llm_calls", 0) + 1
     }
 
-def final_agent(state: TravelState):
-    final_prompt = f"""
-    generate final travel response.
+# def final_agent(state: TravelState):
+#     final_prompt = f"""
+#     generate final travel response.
     
-    Flights:
-    {state['flight_results']}
+#     Flights:
+#     {state['flight_results']}
 
-    Hotels:
-    {state['hotel_results']}
+#     Hotels:
+#     {state['hotel_results']}
 
-    Itinerary:
-    {state['itinerary']}
-    """
-    response = llm.invoke([
-        HumanMessage(content=final_prompt)
-    ])
+#     Itinerary:
+#     {state['itinerary']}
+#     """
+#     response = llm.invoke([
+#         HumanMessage(content=final_prompt)
+#     ])
 
-    return {
-        "messages": [response],
-        "llm_calls": state.get("llm_calls", 0) + 1
-    }
+#     return {
+#         "messages": [response],
+#         "llm_calls": state.get("llm_calls", 0) + 1
+#     }
 
 graph = StateGraph(TravelState)  # creates a new graph
 
 graph.add_node("flight_agent", flight_agent)         # adding nodes to the graph. Each node represents a specific agent responsible for a task in the travel planning process.
 graph.add_node("hotel_agent", hotel_agent)
+graph.add_node("weather_agent", weather_agent)
 graph.add_node("itinerary_agent", itinerary_agent)
-graph.add_node("final_agent", final_agent)
+# graph.add_node("final_agent", final_agent)
 
 graph.add_edge(START, "flight_agent")                # defines the flow of data between nodes in the graph. It specifies the order in which agents will be executed and how the state will be passed along.
 graph.add_edge("flight_agent", "hotel_agent")
-graph.add_edge("hotel_agent", "itinerary_agent")
-graph.add_edge("itinerary_agent", "final_agent")
-graph.add_edge("final_agent", END)
+graph.add_edge("hotel_agent", "weather_agent")
+graph.add_edge("weather_agent", "itinerary_agent")
+graph.add_edge("itinerary_agent", END)
 
 _conn = psycopg.connect(DATABASE_URL, autocommit=True) # database connection
 checkpointer = PostgresSaver(_conn)
@@ -141,6 +228,7 @@ if __name__ == "__main__":
             "user_query": user_input,
             "flight_results": "",
             "hotel_results": "",
+            "weather_results": "",
             "itinerary": "",
             "llm_calls": 0
         },
